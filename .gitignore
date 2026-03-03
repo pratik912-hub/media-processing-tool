@@ -1,41 +1,94 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# ========================
+# Dependencies
+# ========================
+node_modules/
+.pnp
+.pnp.js
 
-# dependencies
-/node_modules
-/.pnp
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
+# ========================
+# Next.js Build Output
+# ========================
+.next/
+out/
+build/
+dist/
 
-# testing
-/coverage
+# ========================
+# TypeScript
+# ========================
+tsconfig.tsbuildinfo
+*.tsbuildinfo
 
-# next.js
-/.next/
-/out/
+# ========================
+# Environment Variables
+# ========================
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env*.local
 
-# production
-/build
-
-# misc
-.DS_Store
-*.pem
-
-# debug
+# ========================
+# Logs
+# ========================
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-.pnpm-debug.log*
+*.log
 
-# env files (can opt-in for committing if needed)
-.env*
+# ========================
+# OS Files
+# ========================
+.DS_Store
+Thumbs.db
+Desktop.ini
 
-# vercel
-.vercel
+# ========================
+# Editor / IDE
+# ========================
+.vscode/
+.idea/
+*.swp
+*.swo
 
-# typescript
-*.tsbuildinfo
-next-env.d.ts
+# ========================
+# Python (scripts/)
+# ========================
+scripts/__pycache__/
+scripts/*.pyc
+scripts/*.pyo
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+*.egg
+
+# ========================
+# Uploads / Processed Images
+# ========================
+public/uploads/
+public/output/
+uploads/
+output/
+
+# ========================
+# Package Manager Locks (keep only one)
+# ========================
+# Uncomment the one you do NOT use:
+# package-lock.json
+# yarn.lock
+# pnpm-lock.yaml
+
+# ========================
+# Misc
+# ========================
+.cache/
+.turbo/
+.vercel/
