@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import ImageComparison from './components/ImageComparison';
 import SideBySideComparison from './components/SideBySideComparison';
@@ -8,6 +8,22 @@ import ImageModal from './components/ImageModal';
 
 // Dynamically imported so Konva (which needs window) never runs on the server
 const DoorConfigurator = dynamic(() => import('./components/DoorConfigurator'), { ssr: false });
+import EmailTool from './components/EmailTool';
+import HtmlImageExtractor from './components/HtmlImageExtractor';
+// Loaded only when its tab opens; pdf.js and Tesseract are large and browser-only
+const PdfTextExtractor = dynamic(() => import('./components/PdfTextExtractor'), {
+  ssr: false,
+  loading: () => (
+    <div className="card flex items-center justify-center gap-3 p-12 text-sm text-zinc-500 dark:text-zinc-400">
+      <span className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+      Loading PDF Text Extractor…
+    </div>
+  ),
+});
+import ToolDemo from './components/ToolDemo';
+import AppHeader, { TOOLS, type ToolId } from './components/AppHeader';
+import { useToast } from './components/Toast';
+import { TOOL_DEMOS } from '@/lib/tool-demos';
 
 interface ProcessedImage {
   filename: string;
@@ -30,6 +46,9 @@ export default function Home() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [originalFilesData, setOriginalFilesData] = useState<Map<string, OriginalFileData>>(new Map());
   const [processedImages, setProcessedImages] = useState<ProcessedImage[]>([]);
+  // Which tab produced processedImages, so image results never show on the
+  // Video tab (or GIFs on the Image tab) after switching tabs
+  const [resultsMode, setResultsMode] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [width, setWidth] = useState<string>('');
   const [height, setHeight] = useState<string>('');
@@ -47,7 +66,7 @@ export default function Home() {
   const [padding, setPadding] = useState(20);
   const [renameFiles, setRenameFiles] = useState(true);
   const [csvFile, setCsvFile] = useState<File | null>(null);
-  const [activeMode, setActiveMode] = useState<'process' | 'dimensions' | 'video' | 'door'>('process');
+  const [activeMode, setActiveMode] = useState<'process' | 'dimensions' | 'video' | 'door' | 'email' | 'htmlExtractor' | 'pdfText'>('process');
   const [isDragging, setIsDragging] = useState(false);
   const [selectedVideos, setSelectedVideos] = useState<File[]>([]);
   const [gifDuration, setGifDuration] = useState<string>('');
@@ -61,26 +80,91 @@ export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const toast = useToast();
+
+  // Open the tool named in the URL (e.g. /#video-to-gif) so links can point at one tool
+  useEffect(() => {
+    const openFromHash = () => {
+      const tool = TOOLS.find(t => `#${t.hash}` === window.location.hash);
+      if (tool) setActiveMode(tool.id);
+    };
+    openFromHash();
+    window.addEventListener('hashchange', openFromHash);
+    return () => window.removeEventListener('hashchange', openFromHash);
+  }, []);
+
+  const selectTool = (id: ToolId) => {
+    setActiveMode(id);
+    const tool = TOOLS.find(t => t.id === id);
+    if (tool) window.history.replaceState(null, '', `#${tool.hash}`);
+  };
+
+  // New uploads are appended to the existing list instead of replacing it.
+  // Files are keyed by name (previews, results and output names all use it),
+  // so a file whose name is already in the list is skipped.
+  const addImageFiles = (imageFiles: File[]) => {
+    const existingNames = new Set(selectedFiles.map(f => f.name));
+    const newFiles: File[] = [];
+    const skipped: string[] = [];
+    for (const file of imageFiles) {
+      if (existingNames.has(file.name)) {
+        skipped.push(file.name);
+      } else {
+        existingNames.add(file.name);
+        newFiles.push(file);
+      }
+    }
+
+    if (newFiles.length > 0) {
+      setSelectedFiles(prev => [...prev, ...newFiles]);
+      setOriginalFilesData(prev => {
+        const fileDataMap = new Map(prev);
+        for (const file of newFiles) {
+          fileDataMap.set(file.name, { file, preview: URL.createObjectURL(file) });
+        }
+        return fileDataMap;
+      });
+    }
+    if (skipped.length > 0) {
+      toast.info(`Skipped ${skipped.length} file(s) already in the list:\n${skipped.join('\n')}`);
+    }
+  };
+
+  const addVideoFiles = (videoFiles: File[]) => {
+    const existingNames = new Set(selectedVideos.map(f => f.name));
+    const newFiles = videoFiles.filter(file => {
+      if (existingNames.has(file.name)) return false;
+      existingNames.add(file.name);
+      return true;
+    });
+    const skippedCount = videoFiles.length - newFiles.length;
+
+    if (newFiles.length > 0) {
+      setSelectedVideos(prev => [...prev, ...newFiles]);
+    }
+    if (skippedCount > 0) {
+      toast.info(`Skipped ${skippedCount} video(s) already in the list`);
+    }
+  };
+
+  const clearAllFiles = () => {
+    originalFilesData.forEach(({ preview }) => URL.revokeObjectURL(preview));
+    setOriginalFilesData(new Map());
+    setSelectedFiles([]);
+    setProcessedImages([]);
+  };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const imageFiles = files.filter(file => file.type.startsWith('image/'));
-    setSelectedFiles(imageFiles);
-    setProcessedImages([]);
-    
-    const fileDataMap = new Map<string, OriginalFileData>();
-    for (const file of imageFiles) {
-      const preview = URL.createObjectURL(file);
-      fileDataMap.set(file.name, { file, preview });
-    }
-    setOriginalFilesData(fileDataMap);
+    addImageFiles(files.filter(file => file.type.startsWith('image/')));
+    // Reset so picking the same file again (e.g. after removing it) still fires onChange
+    e.target.value = '';
   };
 
   const handleVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const videoFiles = files.filter(file => file.type.startsWith('video/') || file.name.match(/\.(mp4|mov|avi|mkv)$/i));
-    setSelectedVideos(videoFiles);
-    setProcessedImages([]);
+    addVideoFiles(files.filter(file => file.type.startsWith('video/') || file.name.match(/\.(mp4|mov|avi|mkv)$/i)));
+    e.target.value = '';
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -100,21 +184,12 @@ export default function Home() {
     
     // Handle video files in video mode
     if (videoFiles.length > 0 && activeMode === 'video') {
-      setSelectedVideos(videoFiles);
-      setProcessedImages([]);
+      addVideoFiles(videoFiles);
     }
-    
+
     // Handle image files
     if (imageFiles.length > 0 && activeMode !== 'video') {
-      setSelectedFiles(imageFiles);
-      setProcessedImages([]);
-      
-      const fileDataMap = new Map<string, OriginalFileData>();
-      for (const file of imageFiles) {
-        const preview = URL.createObjectURL(file);
-        fileDataMap.set(file.name, { file, preview });
-      }
-      setOriginalFilesData(fileDataMap);
+      addImageFiles(imageFiles);
     }
   };
 
@@ -148,7 +223,7 @@ export default function Home() {
   const handleProcess = async () => {
     if (!useFolderPaths && selectedFiles.length === 0) return;
     if (useFolderPaths && (!inputFolderPath || !outputFolderPath)) {
-      alert('Please provide both input and output folder paths');
+      toast.error('Please provide both input and output folder paths');
       return;
     }
 
@@ -200,10 +275,11 @@ export default function Home() {
       const data = await response.json();
       
       if (useFolderPaths && data.success) {
-        alert(`Successfully processed ${data.processedCount || 0} images and saved to: ${outputFolderPath}`);
+        toast.success(`Processed ${data.processedCount || 0} images and saved them to: ${outputFolderPath}`);
         setProcessedImages([]);
       } else {
         setProcessedImages(data.images || []);
+        setResultsMode(activeMode);
         setGridDisplayCount(Math.min(10, (data.images || []).length));
         
         // Scroll to results section after a short delay to ensure DOM is updated
@@ -219,7 +295,7 @@ export default function Home() {
       }
     } catch (error) {
       console.error('Error processing images:', error);
-      alert(error instanceof Error ? error.message : 'Failed to process images');
+      toast.error(error instanceof Error ? error.message : 'Failed to process images');
     } finally {
       setIsProcessing(false);
     }
@@ -252,7 +328,7 @@ export default function Home() {
       document.body.removeChild(a);
     } catch (error) {
       console.error('Error downloading ZIP:', error);
-      alert('Failed to download ZIP file');
+      toast.error('Failed to download ZIP file');
     }
   };
 
@@ -300,17 +376,17 @@ export default function Home() {
     if (file && file.type === 'text/csv' || file?.name.endsWith('.csv')) {
       setCsvFile(file);
     } else {
-      alert('Please select a valid CSV file');
+      toast.error('Please select a valid CSV file');
     }
   };
 
   const handleAnnotateDimensions = async () => {
     if (selectedFiles.length === 0) {
-      alert('Please select at least one image');
+      toast.error('Please select at least one image');
       return;
     }
     if (!csvFile) {
-      alert('Please upload a CSV file with dimension data');
+      toast.error('Please upload a CSV file with dimension data');
       return;
     }
 
@@ -346,6 +422,7 @@ export default function Home() {
       
       console.log('Processed images:', data.images.length);
       setProcessedImages(data.images);
+      setResultsMode(activeMode);
       setGridDisplayCount(Math.min(10, data.images.length));
       
       // Scroll to results section after a short delay to ensure DOM is updated
@@ -360,7 +437,7 @@ export default function Home() {
       }, 300);
     } catch (error) {
       console.error('Error annotating dimensions:', error);
-      alert(error instanceof Error ? error.message : 'Failed to annotate dimensions');
+      toast.error(error instanceof Error ? error.message : 'Failed to annotate dimensions');
     } finally {
       setIsProcessing(false);
     }
@@ -368,7 +445,7 @@ export default function Home() {
 
   const handleVideoToGif = async () => {
     if (selectedVideos.length === 0) {
-      alert('Please select at least one video file');
+      toast.error('Please select at least one video file');
       return;
     }
 
@@ -402,6 +479,7 @@ export default function Home() {
 
       const data = await response.json();
       setProcessedImages(data.images);
+      setResultsMode(activeMode);
       setGridDisplayCount(Math.min(10, data.images.length));
       
       // Scroll to results section
@@ -413,71 +491,44 @@ export default function Home() {
       }, 300);
     } catch (error) {
       console.error('Error converting video to GIF:', error);
-      alert(error instanceof Error ? error.message : 'Failed to convert video to GIF');
+      toast.error(error instanceof Error ? error.message : 'Failed to convert video to GIF');
     } finally {
       setIsProcessing(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-black py-8 px-4">
-      <div className="max-w-6xl mx-auto">
-        <h1 className="text-4xl font-bold text-center mb-2 text-black dark:text-zinc-50">
-          Media Processing Studio
-        </h1>
-        <p className="text-center text-zinc-600 dark:text-zinc-400 mb-8">
-          Process images, annotate dimensions, and convert videos to GIFs
-        </p>
+    <div className="min-h-screen flex flex-col bg-background">
+      <AppHeader active={activeMode} onSelect={selectTool} />
 
-        <div className="mb-6 flex justify-center gap-4 flex-wrap">
-          <button
-            onClick={() => setActiveMode('process')}
-            className={`px-6 py-2 rounded-lg font-semibold transition-colors ${
-              activeMode === 'process'
-                ? 'bg-blue-600 text-white'
-                : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
-            }`}
-          >
-            Image Processing
-          </button>
-          <button
-            onClick={() => setActiveMode('dimensions')}
-            className={`hidden px-6 py-2 rounded-lg font-semibold transition-colors ${
-              activeMode === 'dimensions'
-                ? 'bg-blue-600 text-white'
-                : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
-            }`}
-          >
-            Dimension Annotation
-          </button>
-          <button
-            onClick={() => setActiveMode('video')}
-            className={`px-6 py-2 rounded-lg font-semibold transition-colors ${
-              activeMode === 'video'
-                ? 'bg-blue-600 text-white'
-                : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
-            }`}
-          >
-            Video to GIF
-          </button>
-          <button
-            onClick={() => setActiveMode('door')}
-            className={`px-6 py-2 rounded-lg font-semibold transition-colors ${
-              activeMode === 'door'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-300 dark:hover:bg-zinc-700'
-            }`}
-          >
-            🚪 Door Configurator
-          </button>
-        </div>
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-6 sm:py-8">
+
+        {/* ── Demo: examples + full feature list for the active tool (hidden tab has none) ── */}
+        {activeMode !== 'dimensions' && (
+          <ToolDemo key={activeMode} id={activeMode} content={TOOL_DEMOS[activeMode]} />
+        )}
 
         {/* ── Door Configurator tab — fully isolated, no impact on other tabs ── */}
         {activeMode === 'door' && (
           <DoorConfigurator />
         )}
 
-        {activeMode !== 'door' && (
+        {/* ── Email Tool tab ── */}
+        {activeMode === 'email' && (
+          <EmailTool />
+        )}
+
+        {/* ── HTML Image Extractor tab — fully isolated, no impact on other tabs ── */}
+        {activeMode === 'htmlExtractor' && (
+          <HtmlImageExtractor />
+        )}
+
+        {/* ── PDF Text Extractor tab — runs in the browser, no server calls ── */}
+        {activeMode === 'pdfText' && (
+          <PdfTextExtractor />
+        )}
+
+        {activeMode !== 'door' && activeMode !== 'email' && activeMode !== 'htmlExtractor' && activeMode !== 'pdfText' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             <div
@@ -619,11 +670,20 @@ export default function Home() {
 
             {selectedFiles.length > 0 && (
               <div className="bg-white dark:bg-zinc-900 rounded-lg p-4 shadow-sm">
-                <h3 className="font-semibold mb-3 text-black dark:text-zinc-50">
-                  {activeMode === 'dimensions' 
-                    ? `📷 Step 2: Upload Images (${selectedFiles.length} selected)`
-                    : `📷 Selected Files (${selectedFiles.length})`}
-                </h3>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-semibold text-black dark:text-zinc-50">
+                    {activeMode === 'dimensions'
+                      ? `📷 Step 2: Upload Images (${selectedFiles.length} selected)`
+                      : `📷 Selected Files (${selectedFiles.length})`}
+                  </h3>
+                  <button
+                    onClick={clearAllFiles}
+                    className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 px-2 py-1 rounded text-sm font-medium transition-colors"
+                    title="Remove all selected images and results"
+                  >
+                    Clear all
+                  </button>
+                </div>
                 {activeMode === 'dimensions' && (
                   <div className="hidden bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-2 mb-3">
                     <p className="text-xs text-green-700 dark:text-green-300">
@@ -680,9 +740,21 @@ export default function Home() {
 
             {activeMode === 'video' && selectedVideos.length > 0 && (
               <div className="bg-white dark:bg-zinc-900 rounded-lg p-4 shadow-sm">
-                <h3 className="font-semibold mb-3 text-black dark:text-zinc-50">
-                  🎬 Selected Videos ({selectedVideos.length})
-                </h3>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-semibold text-black dark:text-zinc-50">
+                    🎬 Selected Videos ({selectedVideos.length})
+                  </h3>
+                  <button
+                    onClick={() => {
+                      setSelectedVideos([]);
+                      setProcessedImages([]);
+                    }}
+                    className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 px-2 py-1 rounded text-sm font-medium transition-colors"
+                    title="Remove all selected videos and results"
+                  >
+                    Clear all
+                  </button>
+                </div>
                 <div className="space-y-2 max-h-64 overflow-y-auto">
                   {selectedVideos.map((file, index) => {
                     const fileSize = (file.size / 1024 / 1024).toFixed(2);
@@ -723,13 +795,15 @@ export default function Home() {
               </div>
             )}
 
-            {processedImages.length > 0 && (
+            {processedImages.length > 0 && resultsMode === activeMode && (
               <div className="bg-white dark:bg-zinc-900 rounded-lg p-4 shadow-sm" data-results-section>
                 <div className="flex items-center justify-between mb-4">
                   <div>
                     <h3 className="font-semibold text-black dark:text-zinc-50">
-                      {activeMode === 'dimensions' 
+                      {activeMode === 'dimensions'
                         ? `✅ Annotated Images (${processedImages.length}) - Ready to Download`
+                        : activeMode === 'video'
+                        ? `🎞️ Converted GIFs (${processedImages.length})`
                         : `Before / After Comparison (${processedImages.length})`}
                     </h3>
                     {activeMode === 'dimensions' && (
@@ -739,6 +813,8 @@ export default function Home() {
                     )}
                   </div>
                   <div className="flex items-center gap-2">
+                    {/* Before/after view modes only apply to images, not GIFs made from videos */}
+                    {activeMode !== 'video' && (
                     <div className="flex border border-zinc-300 dark:border-zinc-700 rounded overflow-hidden">
                       <button
                         onClick={() => setViewMode('side-by-side')}
@@ -781,6 +857,7 @@ export default function Home() {
                         List
                       </button>
                     </div>
+                    )}
                     <button
                       onClick={handleDownloadZip}
                       className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 text-sm font-semibold"
@@ -790,8 +867,40 @@ export default function Home() {
                     </button>
                   </div>
                 </div>
-                
-                {viewMode === 'side-by-side' ? (
+
+                {activeMode === 'video' ? (
+                  // GIF results have no "before" image (the source is a video), so they
+                  // get their own cards instead of the before/after comparison views
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {processedImages.map((image, index) => (
+                      <div
+                        key={index}
+                        className="border border-zinc-200 dark:border-zinc-700 rounded-lg p-3 bg-zinc-50 dark:bg-zinc-800"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={`data:${image.mimetype};base64,${image.data}`}
+                          alt={image.filename}
+                          className="w-full h-48 object-contain rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-black"
+                        />
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0 text-xs text-zinc-600 dark:text-zinc-400">
+                            <div className="truncate font-medium text-zinc-800 dark:text-zinc-200">{image.filename}</div>
+                            <div>
+                              {formatFileSize(image.originalSize)} video → {formatFileSize(image.processedSize)} GIF
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => handleDownloadIndividual(image)}
+                            className="shrink-0 px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 text-xs font-semibold"
+                          >
+                            Download
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : viewMode === 'side-by-side' ? (
                   <div className="space-y-6">
                     {processedImages.map((image, index) => {
                       const originalData = originalFilesData.get(image.originalFilename);
@@ -1569,26 +1678,14 @@ export default function Home() {
                 </div>
               </div>
             )}
-
-            <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 shadow-sm">
-              <h3 className="font-semibold mb-2 text-black dark:text-zinc-50">Features</h3>
-              <ul className="text-sm text-zinc-600 dark:text-zinc-400 space-y-1">
-                <li>• Bulk upload multiple images</li>
-                <li>• Automatic compression</li>
-                <li>• Smart filename sanitization</li>
-                <li>• Optional resizing</li>
-                <li>• Smart crop & square format</li>
-                <li>• DPI conversion (72/150/300)</li>
-                <li>• Format conversion</li>
-                <li>• Before/after comparison</li>
-                <li>• File size reduction stats</li>
-                <li>• Download ZIP or individual files</li>
-              </ul>
-            </div>
           </div>
         </div>
-        )} {/* end activeMode !== 'door' */}
-      </div>
+        )} {/* end activeMode !== 'door' && activeMode !== 'email' && activeMode !== 'htmlExtractor' && activeMode !== 'pdfText' */}
+      </main>
+
+      <footer className="border-t border-zinc-200 dark:border-zinc-800 py-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
+        Media Processing Studio · Built with Next.js, React, Node.js and Python (OpenCV, ffmpeg)
+      </footer>
 
       {selectedImageIndex !== null && processedImages[selectedImageIndex] && (() => {
         const image = processedImages[selectedImageIndex];

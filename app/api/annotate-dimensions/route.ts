@@ -1,11 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { writeFile, unlink, readFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
-
-const execAsync = promisify(exec);
+import { runPython } from '@/lib/python';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -81,17 +78,11 @@ async function annotateImageWithDimensions(
   await writeFile(tempInput, imageBuffer);
   
   try {
-    const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
-    const heightEscaped = height.replace(/"/g, '\\"');
-    const widthEscaped = width.replace(/"/g, '\\"');
-    const depthEscaped = depth.replace(/"/g, '\\"');
-    const command = `${pythonCmd} "${scriptPath}" "${tempInput}" "${tempOutput}" "${heightEscaped}" "${widthEscaped}" "${depthEscaped}"`;
-    
     let stdout: string;
     let stderr: string;
-    
+
     try {
-      const result = await execAsync(command, {
+      const result = await runPython(scriptPath, [tempInput, tempOutput, height, width, depth], {
         timeout: 30000,
         maxBuffer: 50 * 1024 * 1024,
       });

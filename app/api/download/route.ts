@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
       type: 'nodebuffer',
     });
 
-    return new NextResponse(zipBuffer, {
+    return new NextResponse(new Uint8Array(zipBuffer), {
       headers: {
         'Content-Type': 'application/zip',
         'Content-Disposition': 'attachment; filename="processed-images.zip"',

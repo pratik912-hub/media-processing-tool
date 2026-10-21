@@ -1,11 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { writeFile, unlink, readFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
-
-const execAsync = promisify(exec);
+import { runPython } from '@/lib/python';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -18,46 +15,49 @@ export async function POST(req: NextRequest) {
     const formData = await req.formData();
 
     const textureFile = formData.get('texture') as File | null;
-    const offsetsJson = formData.get('offsets') as string | null;
+    const shapesJson  = formData.get('shapes')  as string | null;
+    const canvasWidth  = formData.get('canvasWidth')  as string | null;
+    const canvasHeight = formData.get('canvasHeight') as string | null;
 
     if (!textureFile) {
       return NextResponse.json({ error: 'Missing texture file' }, { status: 400 });
     }
-    if (!offsetsJson) {
-      return NextResponse.json({ error: 'Missing offsets' }, { status: 400 });
+    if (!shapesJson) {
+      return NextResponse.json({ error: 'Missing shapes data' }, { status: 400 });
     }
 
-    // Validate offsets JSON
-    let offsets: Record<string, { x: number; y: number }>;
+    // Validate shapes JSON
+    let shapes: unknown[];
     try {
-      offsets = JSON.parse(offsetsJson);
+      const parsed = JSON.parse(shapesJson);
+      if (!Array.isArray(parsed)) throw new Error('shapes must be an array');
+      shapes = parsed;
     } catch {
-      return NextResponse.json({ error: 'Invalid offsets JSON' }, { status: 400 });
+      return NextResponse.json({ error: 'Invalid shapes JSON' }, { status: 400 });
     }
+
+    const cw = Math.max(1, parseInt(canvasWidth  || '387') || 387);
+    const ch = Math.max(1, parseInt(canvasHeight || '740') || 740);
 
     // Write texture to temp file
-    const ext = textureFile.name.split('.').pop() || 'png';
-    const ts = Date.now();
+    // Keep only letters/digits so the client-supplied name can't escape tmpdir
+    const ext = (textureFile.name.split('.').pop() || '').replace(/[^a-z0-9]/gi, '').slice(0, 10) || 'png';
+    const ts  = Date.now();
     texturePath = join(tmpdir(), `door_tex_${ts}.${ext}`);
-    outputPath = join(tmpdir(), `door_out_${ts}.png`);
+    outputPath  = join(tmpdir(), `door_out_${ts}.png`);
 
-    const textureBuffer = Buffer.from(await textureFile.arrayBuffer());
-    await writeFile(texturePath, textureBuffer);
+    await writeFile(texturePath, Buffer.from(await textureFile.arrayBuffer()));
 
-    // Escape offsets JSON for shell
-    const offsetsArg = JSON.stringify(JSON.stringify(offsets));
-
-    // Resolve script path
     const scriptPath = join(process.cwd(), 'scripts', 'door_texture.py');
-
-    const cmd = `python3 "${scriptPath}" "${texturePath}" ${offsetsArg} "${outputPath}"`;
-
-    const { stderr } = await execAsync(cmd, { timeout: 90_000 });
+    const { stderr } = await runPython(
+      scriptPath,
+      [texturePath, JSON.stringify(shapes), cw, ch, outputPath],
+      { timeout: 90_000 }
+    );
     if (stderr && !stderr.includes('Saved:')) {
       console.error('[door-texture] python stderr:', stderr);
     }
 
-    // Read output PNG
     const outputBuffer = await readFile(outputPath);
 
     return new NextResponse(outputBuffer, {
@@ -73,13 +73,9 @@ export async function POST(req: NextRequest) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     return NextResponse.json({ error: `Processing failed: ${message}` }, { status: 500 });
   } finally {
-    // Cleanup temp files
-    const cleanup = async (path: string) => {
-      if (path) {
-        try { await unlink(path); } catch { /* ignore */ }
-      }
+    const cleanup = async (p: string) => {
+      if (p) try { await unlink(p); } catch { /* ignore */ }
     };
     await Promise.all([cleanup(texturePath), cleanup(outputPath)]);
   }
 }
-

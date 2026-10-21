@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { writeFile, unlink, readdir, mkdir, stat } from 'fs/promises';
 import { join, extname, basename } from 'path';
 import { tmpdir } from 'os';
+import { runPython, pythonCmd } from '@/lib/python';
 
-const execAsync = promisify(exec);
+// Output formats the UI offers; anything else is rejected because the value
+// ends up in a temp-file name and is passed to the Python scripts.
+const ALLOWED_OUTPUT_FORMATS = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'tiff', 'gif'];
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -212,8 +213,7 @@ async function detectObjectBoundsPython(buffer: Buffer): Promise<{ left: number;
     await writeFile(tempFile, buffer);
     
     try {
-      const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
-      const { stdout, stderr } = await execAsync(`${pythonCmd} "${scriptPath}" "${tempFile}"`, {
+      const { stdout, stderr } = await runPython(scriptPath, [tempFile], {
         timeout: 15000,
         maxBuffer: 10 * 1024 * 1024,
       });
@@ -318,18 +318,16 @@ async function pythonProcessImage(
     const originalSize = buffer.length;
     
     try {
-      const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
       const formatArg = outputFormat || 'none';
       const widthArg = width ? width.toString() : 'none';
       const heightArg = height ? height.toString() : 'none';
       const maintainAspectArg = maintainAspectRatio.toString();
-      const command = `${pythonCmd} "${scriptPath}" "${tempInput}" "${tempOutput}" ${quality} "${formatArg}" "${widthArg}" "${heightArg}" ${maintainAspectArg} ${dpi}`;
-      
+
       let stdout: string;
       let stderr: string;
-      
+
       try {
-        const result = await execAsync(command, {
+        const result = await runPython(scriptPath, [tempInput, tempOutput, quality, formatArg, widthArg, heightArg, maintainAspectArg, dpi], {
           timeout: 30000,
           maxBuffer: 50 * 1024 * 1024,
         });
@@ -436,16 +434,17 @@ async function pythonSmartCropImage(
     await writeFile(tempInput, buffer);
     
     try {
-      const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
-      const command = `${pythonCmd} "${scriptPath}" "${tempInput}" "${tempOutput}" ${padding} ${dpi} ${outputWidth} ${outputHeight}`;
-      
+      const args = [tempInput, tempOutput, padding, dpi, outputWidth, outputHeight];
+      // For logs/error messages only — the script is run without a shell
+      const command = `${pythonCmd} "${scriptPath}" ${args.join(' ')}`;
+
       console.log('Executing Python smart crop command:', command);
-      
+
       let stdout: string;
       let stderr: string;
-      
+
       try {
-        const result = await execAsync(command, {
+        const result = await runPython(scriptPath, args, {
           timeout: 30000,
           maxBuffer: 50 * 1024 * 1024,
         });
@@ -941,7 +940,13 @@ export async function POST(request: NextRequest) {
     const height = formData.get('height') ? parseInt(formData.get('height') as string) : undefined;
     const maintainAspectRatio = formData.get('maintainAspectRatio') === 'true';
     const quality = formData.get('quality') ? parseInt(formData.get('quality') as string) : 85;
-    const outputFormat = formData.get('outputFormat') as string | null;
+    const outputFormat = (formData.get('outputFormat') as string | null)?.toLowerCase().trim() || null;
+    if (outputFormat && !ALLOWED_OUTPUT_FORMATS.includes(outputFormat)) {
+      return NextResponse.json(
+        { error: `Unsupported output format "${outputFormat}". Use one of: ${ALLOWED_OUTPUT_FORMATS.join(', ')}` },
+        { status: 400 }
+      );
+    }
     const smartCrop = formData.get('smartCrop') === 'true';
     const pythonSmartCrop = formData.get('pythonSmartCrop') === 'true';
     const pythonOutputWidth = formData.get('pythonOutputWidth') ? parseInt(formData.get('pythonOutputWidth') as string) : 1200;

@@ -1,11 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { writeFile, unlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
-
-const execAsync = promisify(exec);
+import { runPython } from '@/lib/python';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -35,18 +32,16 @@ async function convertVideoToGif(
     const originalSize = buffer.length;
     
     try {
-      const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
       const durationArg = duration ? duration.toString() : 'none';
       const widthArg = width ? width.toString() : 'none';
       const heightArg = height ? height.toString() : 'none';
       const optimizeArg = optimize.toString();
-      const command = `${pythonCmd} "${scriptPath}" "${tempInput}" "${tempOutput}" "${durationArg}" ${fps} "${widthArg}" "${heightArg}" ${optimizeArg}`;
-      
+
       let stdout: string;
       let stderr: string;
-      
+
       try {
-        const result = await execAsync(command, {
+        const result = await runPython(scriptPath, [tempInput, tempOutput, durationArg, fps, widthArg, heightArg, optimizeArg], {
           timeout: 180000, // 3 minutes timeout for video processing
           maxBuffer: 100 * 1024 * 1024, // 100MB buffer
         });
