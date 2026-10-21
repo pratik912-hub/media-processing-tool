@@ -1,0 +1,19 @@
+.gitignore
+  s_6f45bc3aa0e572::t_e46ea295b099c2 21-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "853b2207fe11faf56ffe768b651cdb2cb39d3da1",
+  "prompts": {},
+  "sessions": {
+    "s_6f45bc3aa0e572": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "600cd716-0c0f-40cf-a96d-b9f89f609498",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "pratik912-hub <pratiksondagar0912@gmail.com>"
+    }
+  }
+}
